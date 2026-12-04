@@ -17,7 +17,8 @@ export type DocumentId =
   | 'env_runbook'
   | 'inferred_adrs'
   | 'tech_debt_audit'
-  | 'security_matrix';
+  | 'security_matrix'
+  | 'user_manual';
 
 export type SweepMode = 'auto_zero_token' | 'manual_sweep' | 'hybrid_ai_sweep';
 

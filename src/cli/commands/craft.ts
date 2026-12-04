@@ -2,6 +2,7 @@ import { defineCommand } from 'citty';
 import pc from 'picocolors';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { buildUserManualTemplate } from '../../catalog/user-manual-template.js';
 
 export const craftCommand = defineCommand({
   meta: {
@@ -11,7 +12,7 @@ export const craftCommand = defineCommand({
   args: {
     target: {
       type: 'positional',
-      description: 'Name of the module (e.g. user, nutrition, training) or document (e.g. sow, api, srs)',
+      description: 'Name of the module (e.g. user, nutrition) or document (e.g. sow, api, srs, manual)',
       required: false
     },
     all: {
@@ -30,7 +31,18 @@ export const craftCommand = defineCommand({
     if (!target && !args.all) {
       console.log(pc.yellow('\n⚠️  Especifica un módulo o documento para documentar.'));
       console.log(pc.dim('   Ejemplo: odg craft user'));
+      console.log(pc.dim('   Ejemplo: odg craft manual'));
       console.log(pc.dim('   O ejecuta: odg craft --all\n'));
+      return;
+    }
+
+    const isManualTarget = target === 'manual' || target === 'user-manual' || target === 'user_manual';
+
+    if (isManualTarget) {
+      console.log(pc.bold('\n📖 Open Docs Gen (`odg craft manual`) — Manual de Usuario'));
+      await craftUserManual(rootDir, odgDir, humanDir);
+      console.log(pc.bold(pc.green('\n✨ Manual de Usuario listo.')));
+      console.log(pc.dim('   Guarda las capturas de tu sistema en .odg/screenshots/ y ejecuta "odg ui" para visualizarlo y descargarlo.\n'));
       return;
     }
 
@@ -193,7 +205,48 @@ sequenceDiagram
       console.log(`\n📊 Cobertura actualizada: ${pc.bold(pc.cyan(pct + '%'))}`);
     } catch {}
 
+    if (args.all) {
+      try {
+        const bpRaw = await fs.readFile(path.join(odgDir, 'blueprint.json'), 'utf-8');
+        const bp = JSON.parse(bpRaw);
+        if (bp?.documents?.user_manual) {
+          await craftUserManual(rootDir, odgDir, humanDir);
+        }
+      } catch {}
+    }
+
     console.log(pc.bold(pc.green('\n✨ Crafting completado con éxito.')));
     console.log(pc.dim('   Ejecuta "odg ui" para visualizar los nuevos diagramas y documentos en alta definición.\n'));
   }
 });
+
+async function craftUserManual(rootDir: string, odgDir: string, humanDir: string) {
+  const manualsDir = path.join(humanDir, '11-manuals');
+  const screenshotsDir = path.join(odgDir, 'screenshots');
+  await fs.mkdir(manualsDir, { recursive: true });
+  await fs.mkdir(screenshotsDir, { recursive: true });
+
+  const targetFile = path.join(manualsDir, 'manual-de-usuario.md');
+  let fileExists = false;
+  try {
+    const existing = await fs.readFile(targetFile, 'utf-8');
+    if (existing.length > 300) {
+      fileExists = true;
+    }
+  } catch {}
+
+  if (!fileExists) {
+    const projectName = path.basename(rootDir);
+    let modules: string[] = [];
+    try {
+      const manifestRaw = await fs.readFile(path.join(odgDir, 'radar-manifest.json'), 'utf-8');
+      const manifest = JSON.parse(manifestRaw);
+      modules = Object.keys(manifest.modules || {});
+    } catch {}
+    const content = buildUserManualTemplate(projectName, modules);
+    await fs.writeFile(targetFile, content, 'utf-8');
+    console.log(pc.green(`   ✅ Generado: ${targetFile}`));
+  } else {
+    console.log(pc.dim(`   ℹ️  Ya existe con contenido completo: ${targetFile}`));
+  }
+}

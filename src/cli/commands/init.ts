@@ -40,12 +40,12 @@ export const initCommand = defineCommand({
         {
           value: 'recommended',
           label: '⚡ Recomendado Estándar',
-          hint: 'ERD, Casos de Uso, C4, Secuencia + SOW, Requerimientos, APIs, Diccionario, Runbook'
+          hint: 'ERD, Casos de Uso, C4, Secuencia + SOW, SRS, APIs, Diccionario, Runbook y Manual de Usuario'
         },
         {
           value: 'enterprise',
           label: '🏢 Full Enterprise',
-          hint: 'Los 8 Diagramas + Los 9 Documentos (ADRs, Deuda Técnica, Seguridad)'
+          hint: 'Los 8 Diagramas + Todos los Documentos (ADRs, Deuda Técnica, Seguridad y Manual de Usuario)'
         },
         {
           value: 'mvp',
@@ -105,7 +105,8 @@ export const initCommand = defineCommand({
           'module_specs',
           'api_contracts',
           'data_dictionary',
-          'env_runbook'
+          'env_runbook',
+          'user_manual'
         ]
       })) as DocumentId[];
 

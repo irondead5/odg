@@ -127,6 +127,13 @@ export const DOCUMENT_DEFINITIONS: Record<DocumentId, CatalogItemDefinition> = {
     description: 'Endpoints sin auth, datos sensibles (PII) y superficie de ataque',
     section: 'documents',
     recommended: false
+  },
+  user_manual: {
+    id: 'user_manual',
+    name: 'Manual de Usuario (Con Capturas)',
+    description: 'Guía paso a paso para usuario final por módulo con capturas reales del sistema',
+    section: 'documents',
+    recommended: true
   }
 };
 
@@ -176,7 +183,8 @@ export function createDefaultBlueprint(
       env_runbook: true,
       inferred_adrs: isEnterprise,
       tech_debt_audit: isEnterprise,
-      security_matrix: isEnterprise
+      security_matrix: isEnterprise,
+      user_manual: isMvp ? false : true
     }
   };
 }

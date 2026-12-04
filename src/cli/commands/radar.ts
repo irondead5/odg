@@ -137,8 +137,13 @@ async function autoScaffoldSuite(odgDir: string) {
       requirements_srs: { relPath: '02-requirements/requirements-srs.md', title: 'Software Requirements Specification (SRS)' },
       api_contracts: { relPath: '04-api/api-contracts.md', title: 'API & Contract Catalog' },
       data_dictionary: { relPath: '05-data/data-dictionary.md', title: 'Database & Data Dictionary' },
-      env_runbook: { relPath: '06-ops/env-runbook.md', title: 'Operational Runbook & Environment Matrix' }
+      env_runbook: { relPath: '06-ops/env-runbook.md', title: 'Operational Runbook & Environment Matrix' },
+      user_manual: { relPath: '11-manuals/manual-de-usuario.md', title: 'Manual de Usuario' }
     };
+
+    if (docs.user_manual) {
+      await fs.mkdir(path.join(odgDir, 'screenshots'), { recursive: true });
+    }
 
     for (const [key, item] of Object.entries(scaffoldFiles)) {
       if (docs[key]) {

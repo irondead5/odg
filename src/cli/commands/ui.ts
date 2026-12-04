@@ -3,6 +3,26 @@ import pc from 'picocolors';
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { buildUserManualTemplate } from '../../catalog/user-manual-template.js';
+import { markdownToDocxBuffer } from '../../export/docx-exporter.js';
+
+const IMAGE_MIME_TYPES: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml'
+};
+
+function safeResolveInside(baseDir: string, relativePath: string): string | null {
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(baseDir, relativePath);
+  if (resolvedTarget !== resolvedBase && !resolvedTarget.startsWith(resolvedBase + path.sep)) {
+    return null;
+  }
+  return resolvedTarget;
+}
 
 export const uiCommand = defineCommand({
   meta: {
@@ -60,7 +80,7 @@ export const uiCommand = defineCommand({
       if (url.pathname === '/api/docs') {
         try {
           const humanDir = path.join(odgDir, 'human');
-          await ensureScaffoldedDocs(odgDir);
+          await ensureScaffoldedDocs(odgDir, rootDir);
           const docs = await collectDocs(humanDir);
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify(docs));
@@ -71,9 +91,101 @@ export const uiCommand = defineCommand({
         return;
       }
 
+      if (url.pathname.startsWith('/api/screenshot/') || url.pathname.startsWith('/api/asset/')) {
+        const isScreenshot = url.pathname.startsWith('/api/screenshot/');
+        const rawRel = decodeURIComponent(
+          url.pathname.replace(isScreenshot ? '/api/screenshot/' : '/api/asset/', '')
+        );
+        const baseDir = path.join(odgDir, isScreenshot ? 'screenshots' : 'assets');
+        const imgPath = safeResolveInside(baseDir, rawRel);
+        if (!imgPath) {
+          res.writeHead(403);
+          res.end('Forbidden');
+          return;
+        }
+        try {
+          const ext = path.extname(imgPath).toLowerCase();
+          const mime = IMAGE_MIME_TYPES[ext] || 'application/octet-stream';
+          const imgBuf = await fs.readFile(imgPath);
+          res.writeHead(200, {
+            'Content-Type': mime,
+            'Cache-Control': 'no-cache'
+          });
+          res.end(imgBuf);
+        } catch {
+          res.writeHead(404);
+          res.end('Image not found');
+        }
+        return;
+      }
+
+      if (url.pathname.startsWith('/api/export/docx/')) {
+        const docSubPath = decodeURIComponent(url.pathname.replace('/api/export/docx/', ''));
+        const humanDir = path.join(odgDir, 'human');
+        const docFilePath = safeResolveInside(humanDir, docSubPath);
+        if (!docFilePath) {
+          res.writeHead(403);
+          res.end('Forbidden');
+          return;
+        }
+        try {
+          const content = await fs.readFile(docFilePath, 'utf-8');
+          const baseName = path.basename(docFilePath, '.md');
+          const headingMatch = content.match(/^#\s+(.+)$/m);
+          const docTitle = headingMatch ? headingMatch[1].trim() : baseName;
+          const docxBuf = await markdownToDocxBuffer(content, {
+            odgDir,
+            docTitle,
+            docFileDir: path.dirname(docFilePath)
+          });
+          const safeFileName = baseName.replace(/[^a-zA-Z0-9._-]/g, '_') + '.docx';
+          res.writeHead(200, {
+            'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            'Content-Disposition': `attachment; filename="${safeFileName}"`,
+            'Content-Length': String(docxBuf.length)
+          });
+          res.end(docxBuf);
+        } catch (err) {
+          res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Error al exportar documento a Word: ' + (err instanceof Error ? err.message : String(err)));
+        }
+        return;
+      }
+
+      if (url.pathname.startsWith('/api/export/md/')) {
+        const docSubPath = decodeURIComponent(url.pathname.replace('/api/export/md/', ''));
+        const humanDir = path.join(odgDir, 'human');
+        const docFilePath = safeResolveInside(humanDir, docSubPath);
+        if (!docFilePath) {
+          res.writeHead(403);
+          res.end('Forbidden');
+          return;
+        }
+        try {
+          const content = await fs.readFile(docFilePath, 'utf-8');
+          const baseName = path.basename(docFilePath, '.md');
+          const safeFileName = baseName.replace(/[^a-zA-Z0-9._-]/g, '_') + '.md';
+          res.writeHead(200, {
+            'Content-Type': 'text/markdown; charset=utf-8',
+            'Content-Disposition': `attachment; filename="${safeFileName}"`
+          });
+          res.end(content);
+        } catch {
+          res.writeHead(404);
+          res.end('Document not found');
+        }
+        return;
+      }
+
       if (url.pathname.startsWith('/api/doc/')) {
         const docSubPath = decodeURIComponent(url.pathname.replace('/api/doc/', ''));
-        const docFilePath = path.join(odgDir, 'human', docSubPath);
+        const humanDir = path.join(odgDir, 'human');
+        const docFilePath = safeResolveInside(humanDir, docSubPath);
+        if (!docFilePath) {
+          res.writeHead(403);
+          res.end('Forbidden');
+          return;
+        }
         try {
           const content = await fs.readFile(docFilePath, 'utf-8');
           res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -97,12 +209,19 @@ export const uiCommand = defineCommand({
   }
 });
 
-async function ensureScaffoldedDocs(odgDir: string) {
+async function ensureScaffoldedDocs(odgDir: string, rootDir: string) {
   try {
     const blueprintPath = path.join(odgDir, 'blueprint.json');
     const rawBlueprint = await fs.readFile(blueprintPath, 'utf-8');
     const blueprint = JSON.parse(rawBlueprint);
     const docsConfig = blueprint.documents || {};
+    const projectName = path.basename(rootDir);
+    let discoveredModules: string[] = [];
+    try {
+      const manifestRaw = await fs.readFile(path.join(odgDir, 'radar-manifest.json'), 'utf-8');
+      const manifest = JSON.parse(manifestRaw);
+      discoveredModules = Object.keys(manifest.modules || {});
+    } catch {}
 
     const scaffoldMap: Record<string, { relPath: string; content: string }> = {
       technical_sow: {
@@ -217,8 +336,16 @@ pip install -r requirements.txt
 uvicorn src.main:app --reload --port 8000
 \`\`\`
 `
+      },
+      user_manual: {
+        relPath: '11-manuals/manual-de-usuario.md',
+        content: buildUserManualTemplate(projectName, discoveredModules)
       }
     };
+
+    if (docsConfig.user_manual) {
+      await fs.mkdir(path.join(odgDir, 'screenshots'), { recursive: true });
+    }
 
     for (const [docKey, info] of Object.entries(scaffoldMap)) {
       if (docsConfig[docKey]) {
@@ -316,7 +443,7 @@ function generateSpaHtml(): string {
       }
     });
   </script>
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/github-markdown-css/5.5.1/github-markdown-dark.min.css">
+  <link id="gh-markdown-css" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/github-markdown-css/5.5.1/github-markdown-dark.min.css">
   <style>
     body {
       font-family: 'Plus Jakarta Sans', sans-serif;
@@ -598,12 +725,238 @@ function generateSpaHtml(): string {
     ::-webkit-scrollbar-track { background: #080c16; }
     ::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 4px; }
     ::-webkit-scrollbar-thumb:hover { background: #334155; }
+
+    /* Light Mode Theme Overrides */
+    html:not(.dark) body {
+      background-color: #f8fafc !important;
+      color: #0f172a !important;
+    }
+    html:not(.dark) header {
+      background-color: rgba(255, 255, 255, 0.94) !important;
+      border-color: #e2e8f0 !important;
+    }
+    html:not(.dark) header h1 {
+      color: #0f172a !important;
+    }
+    html:not(.dark) header p {
+      color: #475569 !important;
+    }
+    html:not(.dark) #topbar-tip {
+      background-color: #f1f5f9 !important;
+      border-color: #cbd5e1 !important;
+      color: #334155 !important;
+    }
+    html:not(.dark) #topbar-tip .text-cyan-400 {
+      color: #0284c7 !important;
+    }
+    html:not(.dark) #coverage-badge {
+      background-color: #eff6ff !important;
+      border-color: #bfdbfe !important;
+      color: #1d4ed8 !important;
+    }
+    html:not(.dark) #theme-toggle-btn {
+      background-color: #f1f5f9 !important;
+      border-color: #cbd5e1 !important;
+      color: #1e293b !important;
+    }
+    html:not(.dark) #theme-toggle-btn:hover {
+      background-color: #e2e8f0 !important;
+      color: #0f172a !important;
+    }
+    html:not(.dark) aside {
+      background-color: #ffffff !important;
+      border-color: #e2e8f0 !important;
+    }
+    html:not(.dark) #metrics-card {
+      background: linear-gradient(to bottom, #f8fafc, #f1f5f9) !important;
+      border-color: #cbd5e1 !important;
+    }
+    html:not(.dark) #metrics-card .text-slate-400,
+    html:not(.dark) #summary-info .text-slate-300 {
+      color: #475569 !important;
+    }
+    html:not(.dark) #summary-info .text-white {
+      color: #0f172a !important;
+    }
+    html:not(.dark) #summary-info .border-slate-800\/80 {
+      border-color: #e2e8f0 !important;
+    }
+    html:not(.dark) #docs-list > div {
+      color: #475569 !important;
+      border-color: #e2e8f0 !important;
+    }
+    html:not(.dark) #docs-list button {
+      color: #334155 !important;
+    }
+    html:not(.dark) #docs-list button:hover {
+      background-color: #f1f5f9 !important;
+      color: #0f172a !important;
+    }
+    html:not(.dark) #docs-list button.active-doc-btn {
+      background-color: #eff6ff !important;
+      color: #1d4ed8 !important;
+      border-color: #93c5fd !important;
+    }
+    html:not(.dark) main {
+      background-color: #f8fafc !important;
+    }
+    html:not(.dark) #doc-toolbar {
+      background-color: #ffffff !important;
+      border-color: #cbd5e1 !important;
+    }
+    html:not(.dark) #doc-toolbar #active-doc-path {
+      color: #334155 !important;
+    }
+    html:not(.dark) #doc-toolbar button.secondary-dl-btn {
+      background-color: #f1f5f9 !important;
+      border-color: #cbd5e1 !important;
+      color: #1e293b !important;
+    }
+    html:not(.dark) #doc-toolbar button.secondary-dl-btn:hover {
+      background-color: #e2e8f0 !important;
+    }
+    html:not(.dark) #doc-toolbar button.primary-dl-btn {
+      background-color: #eff6ff !important;
+      border-color: #93c5fd !important;
+      color: #1d4ed8 !important;
+    }
+    html:not(.dark) #doc-toolbar button.primary-dl-btn:hover {
+      background-color: #dbeafe !important;
+    }
+    html:not(.dark) #download-dropdown {
+      background-color: #ffffff !important;
+      border-color: #cbd5e1 !important;
+    }
+    html:not(.dark) #download-dropdown .border-slate-800 {
+      border-color: #e2e8f0 !important;
+    }
+    html:not(.dark) #download-dropdown button:hover {
+      background-color: #f1f5f9 !important;
+    }
+    html:not(.dark) #download-dropdown .text-white {
+      color: #0f172a !important;
+    }
+    html:not(.dark) #download-dropdown .text-cyan-300 {
+      color: #0284c7 !important;
+    }
+    html:not(.dark) .markdown-body {
+      color: #1e293b !important;
+    }
+    html:not(.dark) .markdown-body h1 {
+      color: #0f172a !important;
+      border-bottom-color: #cbd5e1 !important;
+    }
+    html:not(.dark) .markdown-body h2 {
+      color: #1e293b !important;
+      border-bottom-color: #e2e8f0 !important;
+    }
+    html:not(.dark) .markdown-body h3,
+    html:not(.dark) .markdown-body h4 {
+      color: #1e3a5f !important;
+    }
+    html:not(.dark) .markdown-body p,
+    html:not(.dark) .markdown-body li,
+    html:not(.dark) .markdown-body td {
+      color: #334155 !important;
+    }
+    html:not(.dark) .markdown-body strong {
+      color: #0f172a !important;
+    }
+    html:not(.dark) .markdown-body table tr {
+      background-color: #ffffff !important;
+      border-color: #cbd5e1 !important;
+    }
+    html:not(.dark) .markdown-body table tr:nth-child(2n) {
+      background-color: #f8fafc !important;
+    }
+    html:not(.dark) .markdown-body table th {
+      background-color: #1b365d !important;
+      color: #ffffff !important;
+      border-color: #1b365d !important;
+    }
+    html:not(.dark) .markdown-body table td {
+      border-color: #cbd5e1 !important;
+    }
+    html:not(.dark) .markdown-body code:not(pre code) {
+      background-color: #e2e8f0 !important;
+      color: #0f172a !important;
+    }
+    html:not(.dark) .markdown-body pre {
+      background-color: #f1f5f9 !important;
+      border-color: #cbd5e1 !important;
+      color: #0f172a !important;
+    }
+    html:not(.dark) .markdown-body blockquote {
+      color: #475569 !important;
+      border-left-color: #0284c7 !important;
+      background-color: #f1f5f9 !important;
+      padding: 0.5rem 1rem !important;
+      border-radius: 0 0.5rem 0.5rem 0;
+    }
+    html:not(.dark) .markdown-body img {
+      border-color: #cbd5e1 !important;
+      box-shadow: 0 10px 25px rgba(15, 23, 42, 0.12) !important;
+    }
+    html:not(.dark) .markdown-body img + br + em,
+    html:not(.dark) .markdown-body p:has(> img) + p > em:only-child {
+      color: #475569 !important;
+    }
+    html:not(.dark) .mermaid-card {
+      border-color: #cbd5e1 !important;
+      box-shadow: 0 10px 25px rgba(15, 23, 42, 0.1) !important;
+    }
+    html:not(.dark) .mermaid-card-header {
+      background: #f1f5f9 !important;
+      border-bottom-color: #cbd5e1 !important;
+    }
+    html:not(.dark) .mermaid-card-header span {
+      color: #0f172a !important;
+    }
+    html:not(.dark) ::-webkit-scrollbar-track { background: #f1f5f9; }
+    html:not(.dark) ::-webkit-scrollbar-thumb { background: #cbd5e1; }
+    html:not(.dark) ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+
+    /* Project Screenshots inside Markdown */
+    .markdown-body img {
+      display: block;
+      margin: 1.25rem auto 0.5rem auto;
+      max-width: 100%;
+      border-radius: 0.75rem;
+      border: 1px solid #1e293b;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+      cursor: zoom-in;
+      transition: transform 0.2s ease, border-color 0.2s ease;
+    }
+    .markdown-body img:hover {
+      border-color: #38bdf8;
+    }
+    .markdown-body img + br + em,
+    .markdown-body p:has(> img) + p > em:only-child {
+      display: block;
+      text-align: center;
+      color: #94a3b8;
+      font-size: 0.85rem;
+      margin-bottom: 1.25rem;
+    }
+
+    /* Clean PDF / Print styling */
+    @media print {
+      header, aside, #doc-toolbar, #zoom-modal, #img-modal { display: none !important; }
+      html, body, #app-shell, main { height: auto !important; background: #ffffff !important; color: #0f172a !important; overflow: visible !important; padding: 0 !important; }
+      .markdown-body { color: #0f172a !important; max-width: 100% !important; }
+      .markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4 { color: #1b365d !important; border-color: #cbd5e1 !important; }
+      .markdown-body table th { background: #1b365d !important; color: #ffffff !important; }
+      .markdown-body table td { color: #0f172a !important; border-color: #cbd5e1 !important; }
+      .markdown-body img { box-shadow: none !important; border: 1px solid #cbd5e1 !important; page-break-inside: avoid; }
+      .mermaid-card { page-break-inside: avoid; border: 1px solid #cbd5e1 !important; }
+      .mermaid-overlay, .mermaid-card-header > div { display: none !important; }
+    }
   </style>
 </head>
-<body class="bg-[#080c16] text-slate-200 min-h-screen flex flex-col font-sans selection:bg-blue-600 selection:text-white">
+<body class="bg-[#080c16] text-slate-200 h-screen overflow-hidden flex flex-col font-sans selection:bg-blue-600 selection:text-white">
 
   <!-- Topbar -->
-  <header class="h-16 border-b border-slate-800/80 bg-[#0c1222]/90 backdrop-blur-md sticky top-0 z-40 flex items-center justify-between px-6">
+  <header class="h-16 shrink-0 border-b border-slate-800/80 bg-[#0c1222]/90 backdrop-blur-md z-40 flex items-center justify-between px-6">
     <div class="flex items-center gap-3">
       <div class="w-9 h-9 rounded-xl bg-gradient-to-tr from-blue-600 via-indigo-600 to-cyan-400 flex items-center justify-center font-black text-white text-base shadow-lg shadow-blue-500/25">
         odg
@@ -617,7 +970,7 @@ function generateSpaHtml(): string {
       </div>
     </div>
 
-    <div class="hidden md:flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-300">
+    <div id="topbar-tip" class="hidden md:flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-300">
       <span class="text-cyan-400 font-bold">✨ Tip:</span> Haz clic en cualquier diagrama para abrirlo en Fullscreen con Pan & Zoom
     </div>
 
@@ -626,20 +979,58 @@ function generateSpaHtml(): string {
         <span class="w-2.5 h-2.5 rounded-full bg-blue-400 animate-pulse"></span>
         <span id="coverage-text">Calculando...</span>
       </div>
-      <button onclick="toggleTheme()" class="px-3 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-medium border border-slate-700/80 transition flex items-center gap-1.5">
-        <span>🌓</span> Tema
+
+      <!-- Universal Download Dropdown -->
+      <div class="relative" id="download-menu-wrapper">
+        <button id="download-menu-btn" onclick="toggleDownloadMenu()" disabled class="px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-semibold shadow-md shadow-blue-900/40 transition flex items-center gap-1.5">
+          <span>⬇️</span>
+          <span>Descargar</span>
+          <span class="text-[10px] opacity-80">▾</span>
+        </button>
+        <div id="download-dropdown" class="hidden absolute right-0 mt-2 w-60 rounded-xl bg-[#0f172a] border border-slate-700/80 shadow-2xl py-1.5 z-50">
+          <div class="px-3 py-1.5 border-b border-slate-800">
+            <p class="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Documento actual</p>
+            <p id="download-doc-label" class="text-xs text-cyan-300 font-semibold truncate mt-0.5">—</p>
+          </div>
+          <button onclick="downloadCurrentDoc('docx')" class="w-full text-left px-3.5 py-2.5 hover:bg-slate-800/90 text-xs text-slate-200 flex items-center gap-2.5 transition">
+            <span>📘</span>
+            <div>
+              <div class="font-semibold text-white">Descargar Word (.docx)</div>
+              <div class="text-[10px] text-slate-400">Formato profesional con imágenes</div>
+            </div>
+          </button>
+          <button onclick="downloadCurrentDoc('md')" class="w-full text-left px-3.5 py-2.5 hover:bg-slate-800/90 text-xs text-slate-200 flex items-center gap-2.5 transition">
+            <span>📝</span>
+            <div>
+              <div class="font-semibold text-white">Descargar Markdown (.md)</div>
+              <div class="text-[10px] text-slate-400">Archivo fuente editable</div>
+            </div>
+          </button>
+          <button onclick="downloadCurrentDoc('pdf')" class="w-full text-left px-3.5 py-2.5 hover:bg-slate-800/90 text-xs text-slate-200 flex items-center gap-2.5 transition">
+            <span>🖨️</span>
+            <div>
+              <div class="font-semibold text-white">Guardar como PDF / Imprimir</div>
+              <div class="text-[10px] text-slate-400">Incluye diagramas Mermaid e imágenes</div>
+            </div>
+          </button>
+        </div>
+      </div>
+
+      <button id="theme-toggle-btn" onclick="toggleTheme()" class="px-3 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-medium border border-slate-700/80 transition flex items-center gap-1.5">
+        <span id="theme-toggle-icon">☀️</span>
+        <span id="theme-toggle-label">Claro</span>
       </button>
     </div>
   </header>
 
   <!-- Main App Layout -->
-  <div class="flex flex-1 overflow-hidden">
+  <div id="app-shell" class="flex flex-1 min-h-0 overflow-hidden">
     
     <!-- Left Navigation Sidebar -->
-    <aside class="w-80 border-r border-slate-800/80 bg-[#0a0f1d] p-5 flex flex-col gap-6 overflow-y-auto">
+    <aside class="w-80 shrink-0 h-full border-r border-slate-800/80 bg-[#0a0f1d] p-5 flex flex-col gap-6 overflow-y-auto overscroll-contain">
       
       <!-- Metrics Card -->
-      <div class="p-4 rounded-xl bg-gradient-to-b from-slate-900/90 to-slate-950/90 border border-slate-800 shadow-sm">
+      <div id="metrics-card" class="p-4 rounded-xl bg-gradient-to-b from-slate-900/90 to-slate-950/90 border border-slate-800 shadow-sm">
         <div class="flex items-center justify-between mb-3">
           <span class="text-xs uppercase font-bold text-slate-400 tracking-wider">Estado del Sistema</span>
           <span class="text-[10px] px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 font-semibold border border-emerald-500/20">Online</span>
@@ -670,8 +1061,25 @@ function generateSpaHtml(): string {
     </aside>
 
     <!-- Center Canvas -->
-    <main class="flex-1 overflow-y-auto px-10 py-10 bg-[#080c16]">
+    <main id="doc-scroll-pane" class="flex-1 min-w-0 h-full overflow-y-auto overscroll-contain px-10 py-10 bg-[#080c16]">
       <div class="max-w-4xl mx-auto">
+        <div id="doc-toolbar" class="hidden mb-6 px-4 py-2.5 rounded-xl bg-slate-900/70 border border-slate-800/90 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="text-cyan-400 text-sm">📄</span>
+            <span id="active-doc-path" class="text-xs font-mono text-slate-300 truncate"></span>
+          </div>
+          <div class="flex items-center gap-2">
+            <button onclick="downloadCurrentDoc('docx')" class="primary-dl-btn px-3 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/35 text-blue-300 hover:text-white text-xs font-semibold border border-blue-500/40 transition flex items-center gap-1.5">
+              <span>⬇️</span> Descargar Word (.docx)
+            </button>
+            <button onclick="downloadCurrentDoc('md')" class="secondary-dl-btn px-2.5 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-medium border border-slate-700/80 transition">
+              .md
+            </button>
+            <button onclick="downloadCurrentDoc('pdf')" class="secondary-dl-btn px-2.5 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-medium border border-slate-700/80 transition">
+              PDF
+            </button>
+          </div>
+        </div>
         <div id="loading" class="text-center py-28 text-slate-400 text-base font-medium">
           <div class="w-8 h-8 border-2 border-blue-500 border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
           Cargando arquitectura...
@@ -679,6 +1087,19 @@ function generateSpaHtml(): string {
         <article id="doc-content" class="markdown-body hidden"></article>
       </div>
     </main>
+  </div>
+
+  <!-- Fullscreen Image Lightbox Modal -->
+  <div id="img-modal" onclick="closeImageModal()" class="fixed inset-0 z-50 bg-[#080c16]/95 backdrop-blur-xl hidden items-center justify-center p-6">
+    <div class="max-w-6xl w-full flex flex-col items-center gap-3" onclick="event.stopPropagation()">
+      <div class="w-full flex items-center justify-between">
+        <span id="img-modal-caption" class="text-sm font-semibold text-slate-200 truncate pr-4"></span>
+        <button onclick="closeImageModal()" class="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition">
+          ✕ Cerrar (Esc)
+        </button>
+      </div>
+      <img id="img-modal-src" src="" alt="" class="max-h-[82vh] max-w-full rounded-xl border border-slate-700 shadow-2xl object-contain bg-[#090e1a]" />
+    </div>
   </div>
 
   <!-- Fullscreen Diagram Zoom Modal -->
@@ -713,8 +1134,11 @@ function generateSpaHtml(): string {
 
   <script>
     let modalPanZoom = null;
+    let currentDocPath = null;
+    let currentDocName = null;
 
     async function init() {
+      initTheme();
       await loadManifest();
       await loadDocsList();
     }
@@ -779,7 +1203,9 @@ function generateSpaHtml(): string {
           '06-ops': '⚙️ Runbook Operacional',
           '07-adrs': '⚖️ ADRs de Arquitectura',
           '08-quality': '📊 Calidad & Deuda Técnica',
-          '09-security': '🛡️ Matriz de Seguridad'
+          '09-security': '🛡️ Matriz de Seguridad',
+          '10-entregables': '📦 Entregables',
+          '11-manuals': '📚 Manuales'
         };
 
         let firstBtn = null;
@@ -822,16 +1248,27 @@ function generateSpaHtml(): string {
 
     async function selectDoc(docPath, btnEl) {
       document.querySelectorAll('#docs-list button').forEach(b => {
-        b.classList.remove('bg-blue-600/20', 'text-blue-300', 'font-bold', 'border', 'border-blue-500/40', 'shadow-sm');
+        b.classList.remove('active-doc-btn', 'bg-blue-600/20', 'text-blue-300', 'font-bold', 'border', 'border-blue-500/40', 'shadow-sm');
       });
       if (btnEl) {
-        btnEl.classList.add('bg-blue-600/20', 'text-blue-300', 'font-bold', 'border', 'border-blue-500/40', 'shadow-sm');
+        btnEl.classList.add('active-doc-btn', 'bg-blue-600/20', 'text-blue-300', 'font-bold', 'border', 'border-blue-500/40', 'shadow-sm');
       }
 
       const loadingEl = document.getElementById('loading');
       const contentEl = document.getElementById('doc-content');
+      const toolbarEl = document.getElementById('doc-toolbar');
       loadingEl.classList.remove('hidden');
       contentEl.classList.add('hidden');
+
+      currentDocPath = docPath;
+      currentDocName = docPath.split(/[\\\\/]/).pop().replace(/\\.md$/, '');
+      const dlBtn = document.getElementById('download-menu-btn');
+      const dlLabel = document.getElementById('download-doc-label');
+      const pathLabel = document.getElementById('active-doc-path');
+      if (dlBtn) dlBtn.disabled = false;
+      if (dlLabel) dlLabel.innerText = currentDocName;
+      if (pathLabel) pathLabel.innerText = docPath.replace(/\\\\/g, '/');
+      if (toolbarEl) toolbarEl.classList.remove('hidden');
 
       try {
         const res = await fetch('/api/doc/' + encodeURIComponent(docPath));
@@ -874,6 +1311,15 @@ function generateSpaHtml(): string {
 
         loadingEl.classList.add('hidden');
         contentEl.classList.remove('hidden');
+
+        // Scroll document pane back to top without moving the sidebar
+        const scrollPane = document.getElementById('doc-scroll-pane');
+        if (scrollPane) scrollPane.scrollTop = 0;
+
+        // Enable click-to-enlarge on project screenshots
+        contentEl.querySelectorAll('img').forEach(img => {
+          img.addEventListener('click', () => openImageModal(img.src, img.alt));
+        });
 
         // Render Mermaid Diagrams
         if (window.mermaid) {
@@ -1061,12 +1507,123 @@ function generateSpaHtml(): string {
       }
     }
 
-    function toggleTheme() {
-      document.documentElement.classList.toggle('dark');
+    function toggleDownloadMenu() {
+      const dd = document.getElementById('download-dropdown');
+      if (dd) dd.classList.toggle('hidden');
     }
 
+    function closeDownloadMenu() {
+      const dd = document.getElementById('download-dropdown');
+      if (dd) dd.classList.add('hidden');
+    }
+
+    async function downloadCurrentDoc(format) {
+      closeDownloadMenu();
+      if (!currentDocPath) return;
+
+      if (format === 'pdf') {
+        window.print();
+        return;
+      }
+
+      const endpoint = format === 'docx'
+        ? '/api/export/docx/' + encodeURIComponent(currentDocPath)
+        : '/api/export/md/' + encodeURIComponent(currentDocPath);
+
+      const dlBtn = document.getElementById('download-menu-btn');
+      const prevHtml = dlBtn ? dlBtn.innerHTML : '';
+      if (dlBtn) {
+        dlBtn.disabled = true;
+        dlBtn.innerHTML = '<span>⏳</span><span>Generando...</span>';
+      }
+
+      try {
+        const res = await fetch(endpoint);
+        if (!res.ok) {
+          throw new Error(await res.text());
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = (currentDocName || 'documento') + (format === 'docx' ? '.docx' : '.md');
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      } catch (err) {
+        alert('No se pudo descargar el documento: ' + err.message);
+      } finally {
+        if (dlBtn) {
+          dlBtn.disabled = false;
+          dlBtn.innerHTML = prevHtml;
+        }
+      }
+    }
+
+    function openImageModal(src, caption) {
+      const modal = document.getElementById('img-modal');
+      const imgEl = document.getElementById('img-modal-src');
+      const capEl = document.getElementById('img-modal-caption');
+      if (!modal || !imgEl) return;
+      imgEl.src = src;
+      imgEl.alt = caption || '';
+      if (capEl) capEl.innerText = caption || 'Captura del sistema';
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    }
+
+    function closeImageModal() {
+      const modal = document.getElementById('img-modal');
+      if (!modal) return;
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+    }
+
+    function applyTheme(theme) {
+      const isDark = theme !== 'light';
+      document.documentElement.classList.toggle('dark', isDark);
+      const mdCss = document.getElementById('gh-markdown-css');
+      if (mdCss) {
+        mdCss.href = isDark
+          ? 'https://cdnjs.cloudflare.com/ajax/libs/github-markdown-css/5.5.1/github-markdown-dark.min.css'
+          : 'https://cdnjs.cloudflare.com/ajax/libs/github-markdown-css/5.5.1/github-markdown-light.min.css';
+      }
+      const iconEl = document.getElementById('theme-toggle-icon');
+      const labelEl = document.getElementById('theme-toggle-label');
+      if (iconEl) iconEl.innerText = isDark ? '☀️' : '🌙';
+      if (labelEl) labelEl.innerText = isDark ? 'Claro' : 'Oscuro';
+      try {
+        localStorage.setItem('odg-theme', isDark ? 'dark' : 'light');
+      } catch {}
+    }
+
+    function initTheme() {
+      let saved = 'dark';
+      try {
+        saved = localStorage.getItem('odg-theme') || 'dark';
+      } catch {}
+      applyTheme(saved);
+    }
+
+    function toggleTheme() {
+      const currentlyDark = document.documentElement.classList.contains('dark');
+      applyTheme(currentlyDark ? 'light' : 'dark');
+    }
+
+    document.addEventListener('click', (e) => {
+      const wrapper = document.getElementById('download-menu-wrapper');
+      if (wrapper && !wrapper.contains(e.target)) {
+        closeDownloadMenu();
+      }
+    });
+
     window.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') closeModal();
+      if (e.key === 'Escape') {
+        closeModal();
+        closeImageModal();
+        closeDownloadMenu();
+      }
     });
 
     window.onload = init;
