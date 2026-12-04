@@ -3,6 +3,9 @@ import pc from 'picocolors';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { buildUserManualTemplate } from '../../catalog/user-manual-template.js';
+import { buildUiScreensTemplate } from '../../catalog/ui-screens-template.js';
+import { buildBusinessProcessesTemplate } from '../../catalog/business-processes-template.js';
+import { buildQaTestPlanTemplate } from '../../catalog/qa-test-plan-template.js';
 
 export const craftCommand = defineCommand({
   meta: {
@@ -12,7 +15,7 @@ export const craftCommand = defineCommand({
   args: {
     target: {
       type: 'positional',
-      description: 'Name of the module (e.g. user, nutrition) or document (e.g. sow, api, srs, manual)',
+      description: 'Name of the module (e.g. user, nutrition) or document (e.g. sow, api, srs, manual, interfaz, procesos, pruebas)',
       required: false
     },
     all: {
@@ -32,17 +35,62 @@ export const craftCommand = defineCommand({
       console.log(pc.yellow('\n⚠️  Especifica un módulo o documento para documentar.'));
       console.log(pc.dim('   Ejemplo: odg craft user'));
       console.log(pc.dim('   Ejemplo: odg craft manual'));
+      console.log(pc.dim('   Ejemplo: odg craft interfaz'));
+      console.log(pc.dim('   Ejemplo: odg craft procesos'));
+      console.log(pc.dim('   Ejemplo: odg craft pruebas'));
       console.log(pc.dim('   O ejecuta: odg craft --all\n'));
       return;
     }
 
     const isManualTarget = target === 'manual' || target === 'user-manual' || target === 'user_manual';
+    const isUiScreensTarget =
+      target === 'interfaz' ||
+      target === 'ui-screens' ||
+      target === 'ui_screens' ||
+      target === 'ing' ||
+      target === 'pantallas';
+    const isProcessesTarget =
+      target === 'procesos' ||
+      target === 'business-processes' ||
+      target === 'business_processes' ||
+      target === 'dp';
+    const isQaTarget =
+      target === 'pruebas' ||
+      target === 'qa' ||
+      target === 'test-plan' ||
+      target === 'qa-test-plan' ||
+      target === 'qa_test_plan' ||
+      target === 'gnp';
 
     if (isManualTarget) {
       console.log(pc.bold('\n📖 Open Docs Gen (`odg craft manual`) — Manual de Usuario'));
       await craftUserManual(rootDir, odgDir, humanDir);
       console.log(pc.bold(pc.green('\n✨ Manual de Usuario listo.')));
       console.log(pc.dim('   Guarda las capturas de tu sistema en .odg/screenshots/ y ejecuta "odg ui" para visualizarlo y descargarlo.\n'));
+      return;
+    }
+
+    if (isUiScreensTarget) {
+      console.log(pc.bold('\n🖥️  Open Docs Gen (`odg craft interfaz`) — Interfaz Gráfica y Pantallas'));
+      await craftUiScreens(rootDir, odgDir, humanDir);
+      console.log(pc.bold(pc.green('\n✨ Especificación de Interfaz Gráfica lista en 10-entregables/interfaz-grafica.md.')));
+      console.log(pc.dim('   Guarda las capturas de las pantallas en .odg/screenshots/ y ejecuta "odg ui" para visualizarla y descargarla.\n'));
+      return;
+    }
+
+    if (isProcessesTarget) {
+      console.log(pc.bold('\n🔀 Open Docs Gen (`odg craft procesos`) — Procesos de Negocio'));
+      await craftBusinessProcesses(rootDir, odgDir, humanDir);
+      console.log(pc.bold(pc.green('\n✨ Procesos de Negocio listos en 10-entregables/procesos-de-negocio.md.')));
+      console.log(pc.dim('   Ejecuta "odg ui" para visualizar los diagramas interactivos y descargar el documento.\n'));
+      return;
+    }
+
+    if (isQaTarget) {
+      console.log(pc.bold('\n🧪 Open Docs Gen (`odg craft pruebas`) — Plan y Guión de Pruebas (QA)'));
+      await craftQaTestPlan(rootDir, odgDir, humanDir);
+      console.log(pc.bold(pc.green('\n✨ Plan y Guión de Pruebas listo en 10-entregables/plan-de-pruebas.md.')));
+      console.log(pc.dim('   Ejecuta "odg ui" para visualizar la matriz de pruebas y descargar el documento.\n'));
       return;
     }
 
@@ -212,6 +260,15 @@ sequenceDiagram
         if (bp?.documents?.user_manual) {
           await craftUserManual(rootDir, odgDir, humanDir);
         }
+        if (bp?.documents?.ui_screens) {
+          await craftUiScreens(rootDir, odgDir, humanDir);
+        }
+        if (bp?.documents?.business_processes) {
+          await craftBusinessProcesses(rootDir, odgDir, humanDir);
+        }
+        if (bp?.documents?.qa_test_plan) {
+          await craftQaTestPlan(rootDir, odgDir, humanDir);
+        }
       } catch {}
     }
 
@@ -244,6 +301,91 @@ async function craftUserManual(rootDir: string, odgDir: string, humanDir: string
       modules = Object.keys(manifest.modules || {});
     } catch {}
     const content = buildUserManualTemplate(projectName, modules);
+    await fs.writeFile(targetFile, content, 'utf-8');
+    console.log(pc.green(`   ✅ Generado: ${targetFile}`));
+  } else {
+    console.log(pc.dim(`   ℹ️  Ya existe con contenido completo: ${targetFile}`));
+  }
+}
+
+async function craftUiScreens(rootDir: string, odgDir: string, humanDir: string) {
+  const entregablesDir = path.join(humanDir, '10-entregables');
+  const screenshotsDir = path.join(odgDir, 'screenshots');
+  await fs.mkdir(entregablesDir, { recursive: true });
+  await fs.mkdir(screenshotsDir, { recursive: true });
+
+  const targetFile = path.join(entregablesDir, 'interfaz-grafica.md');
+  let fileExists = false;
+  try {
+    const existing = await fs.readFile(targetFile, 'utf-8');
+    if (existing.length > 300) {
+      fileExists = true;
+    }
+  } catch {}
+
+  if (!fileExists) {
+    const projectName = path.basename(rootDir);
+    let modules: string[] = [];
+    try {
+      const manifestRaw = await fs.readFile(path.join(odgDir, 'radar-manifest.json'), 'utf-8');
+      const manifest = JSON.parse(manifestRaw);
+      modules = Object.keys(manifest.modules || {});
+    } catch {}
+    const content = buildUiScreensTemplate(projectName, modules);
+    await fs.writeFile(targetFile, content, 'utf-8');
+    console.log(pc.green(`   ✅ Generado: ${targetFile}`));
+  } else {
+    console.log(pc.dim(`   ℹ️  Ya existe con contenido completo: ${targetFile}`));
+  }
+}
+
+async function craftBusinessProcesses(rootDir: string, odgDir: string, humanDir: string) {
+  const entregablesDir = path.join(humanDir, '10-entregables');
+  await fs.mkdir(entregablesDir, { recursive: true });
+
+  const targetFile = path.join(entregablesDir, 'procesos-de-negocio.md');
+  let fileExists = false;
+  try {
+    const existing = await fs.readFile(targetFile, 'utf-8');
+    if (existing.length > 300) fileExists = true;
+  } catch {}
+
+  if (!fileExists) {
+    const projectName = path.basename(rootDir);
+    let modules: string[] = [];
+    try {
+      const manifestRaw = await fs.readFile(path.join(odgDir, 'radar-manifest.json'), 'utf-8');
+      const manifest = JSON.parse(manifestRaw);
+      modules = Object.keys(manifest.modules || {});
+    } catch {}
+    const content = buildBusinessProcessesTemplate(projectName, modules);
+    await fs.writeFile(targetFile, content, 'utf-8');
+    console.log(pc.green(`   ✅ Generado: ${targetFile}`));
+  } else {
+    console.log(pc.dim(`   ℹ️  Ya existe con contenido completo: ${targetFile}`));
+  }
+}
+
+async function craftQaTestPlan(rootDir: string, odgDir: string, humanDir: string) {
+  const entregablesDir = path.join(humanDir, '10-entregables');
+  await fs.mkdir(entregablesDir, { recursive: true });
+
+  const targetFile = path.join(entregablesDir, 'plan-de-pruebas.md');
+  let fileExists = false;
+  try {
+    const existing = await fs.readFile(targetFile, 'utf-8');
+    if (existing.length > 300) fileExists = true;
+  } catch {}
+
+  if (!fileExists) {
+    const projectName = path.basename(rootDir);
+    let modules: string[] = [];
+    try {
+      const manifestRaw = await fs.readFile(path.join(odgDir, 'radar-manifest.json'), 'utf-8');
+      const manifest = JSON.parse(manifestRaw);
+      modules = Object.keys(manifest.modules || {});
+    } catch {}
+    const content = buildQaTestPlanTemplate(projectName, modules);
     await fs.writeFile(targetFile, content, 'utf-8');
     console.log(pc.green(`   ✅ Generado: ${targetFile}`));
   } else {

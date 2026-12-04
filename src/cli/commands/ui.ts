@@ -4,6 +4,9 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { buildUserManualTemplate } from '../../catalog/user-manual-template.js';
+import { buildUiScreensTemplate } from '../../catalog/ui-screens-template.js';
+import { buildBusinessProcessesTemplate } from '../../catalog/business-processes-template.js';
+import { buildQaTestPlanTemplate } from '../../catalog/qa-test-plan-template.js';
 import { markdownToDocxBuffer } from '../../export/docx-exporter.js';
 
 const IMAGE_MIME_TYPES: Record<string, string> = {
@@ -340,10 +343,22 @@ uvicorn src.main:app --reload --port 8000
       user_manual: {
         relPath: '11-manuals/manual-de-usuario.md',
         content: buildUserManualTemplate(projectName, discoveredModules)
+      },
+      ui_screens: {
+        relPath: '10-entregables/interfaz-grafica.md',
+        content: buildUiScreensTemplate(projectName, discoveredModules)
+      },
+      business_processes: {
+        relPath: '10-entregables/procesos-de-negocio.md',
+        content: buildBusinessProcessesTemplate(projectName, discoveredModules)
+      },
+      qa_test_plan: {
+        relPath: '10-entregables/plan-de-pruebas.md',
+        content: buildQaTestPlanTemplate(projectName, discoveredModules)
       }
     };
 
-    if (docsConfig.user_manual) {
+    if (docsConfig.user_manual || docsConfig.ui_screens) {
       await fs.mkdir(path.join(odgDir, 'screenshots'), { recursive: true });
     }
 

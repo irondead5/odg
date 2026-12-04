@@ -138,10 +138,13 @@ async function autoScaffoldSuite(odgDir: string) {
       api_contracts: { relPath: '04-api/api-contracts.md', title: 'API & Contract Catalog' },
       data_dictionary: { relPath: '05-data/data-dictionary.md', title: 'Database & Data Dictionary' },
       env_runbook: { relPath: '06-ops/env-runbook.md', title: 'Operational Runbook & Environment Matrix' },
-      user_manual: { relPath: '11-manuals/manual-de-usuario.md', title: 'Manual de Usuario' }
+      user_manual: { relPath: '11-manuals/manual-de-usuario.md', title: 'Manual de Usuario' },
+      ui_screens: { relPath: '10-entregables/interfaz-grafica.md', title: 'Interfaz Gráfica y Pantallas (UI / ING)' },
+      business_processes: { relPath: '10-entregables/procesos-de-negocio.md', title: 'Procesos de Negocio (DP)' },
+      qa_test_plan: { relPath: '10-entregables/plan-de-pruebas.md', title: 'Plan y Guión de Pruebas (QA / GNP)' }
     };
 
-    if (docs.user_manual) {
+    if (docs.user_manual || docs.ui_screens) {
       await fs.mkdir(path.join(odgDir, 'screenshots'), { recursive: true });
     }
 

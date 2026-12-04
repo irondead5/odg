@@ -134,6 +134,27 @@ export const DOCUMENT_DEFINITIONS: Record<DocumentId, CatalogItemDefinition> = {
     description: 'Guía paso a paso para usuario final por módulo con capturas reales del sistema',
     section: 'documents',
     recommended: true
+  },
+  ui_screens: {
+    id: 'ui_screens',
+    name: 'Interfaz Gráfica y Pantallas (UI / ING)',
+    description: 'Estándares visuales, mapa de navegación, componentes estándar y ficha por pantalla con capturas',
+    section: 'documents',
+    recommended: true
+  },
+  business_processes: {
+    id: 'business_processes',
+    name: 'Procesos de Negocio (DP)',
+    description: 'Flujos de negocio por actores/roles en Mermaid, decisiones Sí/No, reglas y excepciones',
+    section: 'documents',
+    recommended: true
+  },
+  qa_test_plan: {
+    id: 'qa_test_plan',
+    name: 'Plan y Guión de Pruebas (QA / GNP)',
+    description: 'Casos de prueba (TC-*) por módulo, seguridad, validaciones y matriz de resultados',
+    section: 'documents',
+    recommended: true
   }
 };
 
@@ -184,7 +205,10 @@ export function createDefaultBlueprint(
       inferred_adrs: isEnterprise,
       tech_debt_audit: isEnterprise,
       security_matrix: isEnterprise,
-      user_manual: isMvp ? false : true
+      user_manual: isMvp ? false : true,
+      ui_screens: isMvp ? false : true,
+      business_processes: isMvp ? false : true,
+      qa_test_plan: isMvp ? false : true
     }
   };
 }

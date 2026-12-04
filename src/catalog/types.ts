@@ -18,7 +18,10 @@ export type DocumentId =
   | 'inferred_adrs'
   | 'tech_debt_audit'
   | 'security_matrix'
-  | 'user_manual';
+  | 'user_manual'
+  | 'ui_screens'
+  | 'business_processes'
+  | 'qa_test_plan';
 
 export type SweepMode = 'auto_zero_token' | 'manual_sweep' | 'hybrid_ai_sweep';
 
